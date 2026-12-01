@@ -14,7 +14,12 @@ IDLE_MIN=${CHROME_HOST_IDLE_MIN:-10}
 CHROME=${CHROME_HOST_EXE:-'C:\Program Files\Google\Chrome\Application\chrome.exe'}
 PROFILE='$env:TEMP\chrome-debug'
 [ -z "${CHROME_HOST_PERSIST:-}" ] || PROFILE='$env:LOCALAPPDATA\chrome-host'
-HOST=${WSL_WINDOWS_HOST_IP:-$(ip route show default | awk '{ print $3; exit }')}
+windows_host() {
+  ip -4 route show dev eth0 proto kernel 2>/dev/null |
+    awk '{ split($1, net, "/"); split(net[1], o, "."); print o[1] "." o[2] "." o[3] "." o[4] + 1; exit }'
+}
+HOST=${WSL_WINDOWS_HOST_IP:-$(windows_host)}
+[ -n "$HOST" ] || HOST=$(ip route show default | awk '{ print $3; exit }')
 URL="http://$HOST:$PORT"
 
 ps() { powershell.exe -NoProfile -NonInteractive -Command "$1" | tr -d '\r'; }
