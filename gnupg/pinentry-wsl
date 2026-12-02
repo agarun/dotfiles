@@ -1,0 +1,240 @@
+#!/usr/bin/python3
+import base64
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+PS_EXE = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+FALLBACKS = (
+    "/mnt/c/Program Files/Git/usr/bin/pinentry.exe",
+    "/usr/bin/pinentry-curses",
+    "/usr/bin/pinentry-tty",
+    "/usr/bin/pinentry",
+)
+
+WINCRED_CS = """
+using System;
+using System.Runtime.InteropServices;
+public static class WinCred {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct CRED {
+        public uint Flags, Type;
+        public string TargetName, Comment;
+        public System.Runtime.InteropServices.ComTypes.FILETIME LastWritten;
+        public uint BlobSize;
+        public IntPtr Blob;
+        public uint Persist, AttrCount;
+        public IntPtr Attrs;
+        public string TargetAlias, UserName;
+    }
+    [DllImport("Advapi32.dll", EntryPoint = "CredReadW", CharSet = CharSet.Unicode)]
+    static extern bool CredRead(string t, uint type, uint flags, out IntPtr p);
+    [DllImport("Advapi32.dll", EntryPoint = "CredWriteW", CharSet = CharSet.Unicode)]
+    static extern bool CredWrite(ref CRED c, uint flags);
+    [DllImport("Advapi32.dll", EntryPoint = "CredDeleteW", CharSet = CharSet.Unicode)]
+    static extern bool CredDelete(string t, uint type, uint flags);
+    [DllImport("Advapi32.dll")]
+    static extern void CredFree(IntPtr p);
+
+    public static string Read(string t) {
+        IntPtr p;
+        if (!CredRead(t, 1, 0, out p)) return null;
+        try {
+            var c = Marshal.PtrToStructure<CRED>(p);
+            if (c.Blob == IntPtr.Zero || c.BlobSize == 0) return "";
+            var b = new byte[c.BlobSize];
+            Marshal.Copy(c.Blob, b, 0, b.Length);
+            return Convert.ToBase64String(b);
+        } finally { CredFree(p); }
+    }
+    public static bool Write(string t, string b64) {
+        var b = Convert.FromBase64String(b64);
+        var p = Marshal.AllocCoTaskMem(b.Length);
+        try {
+            Marshal.Copy(b, 0, p, b.Length);
+            var c = new CRED { Type = 1, TargetName = t, UserName = "gpg", BlobSize = (uint)b.Length, Blob = p, Persist = 2 };
+            return CredWrite(ref c, 0);
+        } finally { Marshal.FreeCoTaskMem(p); }
+    }
+    public static bool Delete(string t) { return CredDelete(t, 1, 0); }
+}
+"""
+
+
+def run_ps(body, stdin_data=None):
+    ps = PS_EXE if os.path.isfile(PS_EXE) else shutil.which("powershell.exe")
+    if not ps:
+        return None
+    cmd = [ps, "-NoProfile", "-NonInteractive"]
+    if stdin_data is None:
+        cmd += ["-InputFormat", "None"]
+    cmd += ["-Command", f"Add-Type -TypeDefinition @'\n{WINCRED_CS}\n'@\n{body}"]
+    try:
+        r = subprocess.run(
+            cmd,
+            input=stdin_data,
+            stdin=subprocess.DEVNULL if stdin_data is None else None,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            cwd="/mnt/c",
+            text=True,
+            timeout=15,
+        )
+        return r.stdout.strip() if r.returncode == 0 else None
+    except Exception:
+        return None
+
+
+def target_name(keyinfo):
+    if not keyinfo:
+        return None
+    clean = re.sub(r"[^A-Za-z0-9._:-]", "", keyinfo.rsplit("/", 1)[-1])
+    return f"wsl-gpg:{clean}" if clean else None
+
+
+def cred_read(target):
+    out = run_ps(f"$s=[WinCred]::Read('{target}'); if($null -eq $s){{exit 2}}; [Console]::Out.Write($s)")
+    try:
+        return None if out is None else base64.b64decode(out).decode()
+    except Exception:
+        return None
+
+
+def cred_write(target, secret):
+    b64 = base64.b64encode(secret.encode()).decode("ascii")
+    return run_ps(f"if(-not [WinCred]::Write('{target}',[Console]::In.ReadToEnd().Trim())){{exit 1}}", b64) is not None
+
+
+def cred_delete(target):
+    return run_ps(f"if(-not [WinCred]::Delete('{target}')){{exit 1}}") is not None
+
+
+def escape(s):
+    return s.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def unescape(s):
+    return re.sub(r"%([0-9A-Fa-f]{2})", lambda m: chr(int(m.group(1), 16)), s)
+
+
+def delegate(setup, cmd):
+    exe = next((p for p in FALLBACKS if os.path.isfile(p) and os.access(p, os.X_OK)), shutil.which("pinentry"))
+    if not exe:
+        return ["ERR 83886179 No fallback pinentry available"], None
+    try:
+        p = subprocess.Popen(
+            [exe],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            cwd="/mnt/c" if exe.startswith("/mnt/") else None,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+    except Exception:
+        return ["ERR 83886179 Failed to launch fallback pinentry"], None
+
+    def read_resp():
+        lines = []
+        for raw in p.stdout:
+            line = raw.rstrip("\r\n")
+            lines.append(line)
+            if line.startswith(("OK", "ERR")):
+                break
+        return lines
+
+    try:
+        if not p.stdout.readline().startswith("OK"):
+            return ["ERR 83886179 Fallback pinentry failed to start"], None
+        for s in setup:
+            p.stdin.write(s + "\n")
+            p.stdin.flush()
+            read_resp()
+        p.stdin.write(cmd + "\n")
+        p.stdin.flush()
+        resp = read_resp()
+        p.stdin.write("BYE\n")
+        p.stdin.flush()
+        p.wait(timeout=5)
+    except Exception:
+        p.kill()
+        return ["ERR 83886179 Fallback pinentry error"], None
+
+    pin = None
+    if any(l.startswith("OK") for l in resp):
+        data = "".join(l[2:] for l in resp if l.startswith("D "))
+        if data:
+            pin = unescape(data)
+    return resp, pin
+
+
+def emit(*lines):
+    sys.stdout.write("\n".join(lines) + "\n")
+    sys.stdout.flush()
+
+
+def main():
+    if len(sys.argv) >= 2 and sys.argv[1] == "--delete":
+        target = target_name(sys.argv[2]) if len(sys.argv) == 3 else None
+        sys.exit(0 if target and cred_delete(target) else 1)
+
+    emit("OK Pleased to meet you")
+    setup, keyinfo, has_error, has_repeat = [], None, False, False
+
+    for raw in sys.stdin:
+        line = raw.rstrip("\r\n")
+        if not line or line.startswith("#"):
+            continue
+        cmd, _, arg = line.partition(" ")
+        cmd = cmd.upper()
+
+        if cmd == "BYE":
+            emit("OK closing connection")
+            break
+        elif cmd == "RESET":
+            setup.clear()
+            keyinfo, has_error, has_repeat = None, False, False
+            emit("OK")
+        elif cmd == "GETINFO":
+            info = {"pid": str(os.getpid()), "flavor": "wsl-wincred", "version": "1.0", "ttyinfo": "- - -"}.get(arg.strip().lower())
+            emit(f"D {info}", "OK") if info else emit("ERR 536871187 Unknown GETINFO subcommand")
+        elif cmd == "SETKEYINFO":
+            setup.append(line)
+            val = arg.strip()
+            keyinfo = None if val in ("", "--clear") else val
+            emit("OK")
+        elif cmd == "SETERROR":
+            setup.append(line)
+            has_error = bool(arg.strip())
+            emit("OK")
+        elif cmd == "SETREPEAT":
+            setup.append(line)
+            has_repeat = True
+            emit("OK")
+        elif cmd == "OPTION" or cmd.startswith("SET"):
+            setup.append(line)
+            emit("OK")
+        elif cmd == "GETPIN":
+            target = target_name(keyinfo)
+            if target and not has_error and not has_repeat:
+                saved = cred_read(target)
+                if saved is not None:
+                    emit("D " + escape(saved), "OK")
+                    continue
+            resp, pin = delegate(setup, line)
+            emit(*resp)
+            if pin is not None and target:
+                cred_write(target, pin)
+            has_error = has_repeat = False
+        elif cmd in ("CONFIRM", "MESSAGE"):
+            resp, _ = delegate(setup, line)
+            emit(*resp)
+        else:
+            emit("OK")
+
+
+if __name__ == "__main__":
+    main()

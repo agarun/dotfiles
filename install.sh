@@ -214,7 +214,14 @@ fi
 # ⋇ WSL + Windows
 
 if is_wsl; then
-  link gnupg/gpg-agent.conf "$HOME/.gnupg/gpg-agent.conf"
+  mkdir -p "$HOME/.gnupg" && chmod 700 "$HOME/.gnupg"
+  link gnupg/pinentry-wsl "$HOME/bin/pinentry-wsl"
+  {
+    printf 'pinentry-program %s/bin/pinentry-wsl\n' "$HOME"
+    cat "$DOTFILES/gnupg/gpg-agent.conf"
+  } > "$DOTFILES/gnupg/gpg-agent.local.conf"
+  link gnupg/gpg-agent.local.conf "$HOME/.gnupg/gpg-agent.conf"
+  command -v gpgconf >/dev/null && gpgconf --kill gpg-agent 2>/dev/null || true
   link windows/chrome-host  "$HOME/bin/chrome-host"
   git config --global --get credential.helper >/dev/null ||
     git config --global credential.helper \
