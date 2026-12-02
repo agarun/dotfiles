@@ -252,6 +252,10 @@ EOF
     winlink vscode/settings.json                    "$win/AppData/Roaming/Code/User/settings.json"
     winlink vscode/keybindings.json                 "$win/AppData/Roaming/Code/User/keybindings.json"
     winlink_flush
+
+    sed 's/$/\r/' "$DOTFILES/windows/wslconfig" > "$win/.wslconfig"
+    schtasks.exe /query /tn "Claim WSL at logon" >/dev/null 2>&1 ||
+      echo "  run windows/wsl-tasks.ps1 as admin"
   fi
 fi
 
