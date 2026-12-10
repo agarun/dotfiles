@@ -227,14 +227,8 @@ if is_wsl; then
     git config --global credential.helper \
       '/mnt/c/Program\ Files/Git/mingw64/libexec/git-core/git-credential-wincred.exe'
 
-  if [ ! -e "$DOTFILES/windows/hotkeys.local.ahk" ]; then
-    ask neue_url "Neue URL for the AHK hotkey (blank to skip): "
-  fi
-
   make_local windows/hotkeys.local.ahk <<EOF
 #Requires AutoHotkey v2.0
-
-NeueUrl := "$neue_url"
 
 #Include $(wslpath -w "$DOTFILES/windows/hotkeys.ahk")
 EOF

@@ -74,7 +74,7 @@ global
     If WinExist("Neue ahk_exe neue-desktop.exe") {
         WinActivate()
     } else {
-        Run("`"C:\Users\Aaron\Apps\Neue\neue-desktop.exe`" --url=`"" NeueUrl "`"")
+        Run("`"" EnvGet("LOCALAPPDATA") "\Neue\neue-desktop.exe`"")
     }
     return
 }
