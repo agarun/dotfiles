@@ -28,7 +28,7 @@
 	rebp = "!r() { git -c rebase.instructionFormat='%s%nexec GIT_COMMITTER_DATE=\"%cD\" GIT_COMMITTER_NAME=\"%cn\" GIT_COMMITTER_EMAIL=\"%ce\" git commit --amend --no-edit' rebase $1; }; r"
 
 	tags = tag -l
-	branches = for-each-ref --sort=-committerdate --format='%(color:bold blue)%(authordate:relative) %(color:red)%(authorname) %(color:white)%(color:bold)%(refname:short)' refs/heads refs/remotes
+	branches = "!f() { git for-each-ref --color=always --sort=committerdate --format='%(authoremail)%09%(authorname)%09%(color:bold blue)%(authordate:relative) %(color:red)%(authorname) %(color:white)%(color:bold)%(refname:short)' refs/heads refs/remotes | awk -F'\\t' -v e=\"<$(git config user.email)>\" -v n=\"$(git config user.name)\" -v all=\"$1\" 'all == \"-a\" || all == \"--all\" || $1 == e || $2 == n { sub(/^[^\\t]*\\t[^\\t]*\\t/, \"\"); print }'; }; f"
 	remotes = remote -v
 
 [apply]
