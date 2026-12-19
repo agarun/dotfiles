@@ -66,9 +66,9 @@
   "chat.viewSessions.orientation": "stacked",
 
   "remote.autoForwardPortsSource": "hybrid",
-  "security.allowedUNCHosts": [
-    "wsl.localhost"
-  ],
+  "security.allowedUNCHosts": ["wsl.localhost"],
+  "security.promptForRemoteFileProtocolHandling": false,
+
   "extensions.ignoreRecommendations": true,
   "telemetry.telemetryLevel": "off"
 }
